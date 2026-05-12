@@ -230,9 +230,13 @@ export default function MarketDashboard() {
     return d3
       .treemap()
       .size([dimensions.width, dimensions.height])
-      .paddingOuter(2)
-      .paddingInner((node) => (node.depth >= 2 ? 1 : 2))
-      .paddingTop((node) => (node.depth === 1 ? 20 : 0))
+      .paddingOuter(3)
+      .paddingInner((node) => (node.depth >= 2 ? 1.5 : 3))
+      .paddingTop((node) => {
+        if (node.depth === 1) return 21;
+        if (node.depth === 2) return 17;
+        return 0;
+      })
       .round(true)(hierarchy)
       .descendants()
       .filter((node) => node.depth > 0 && node.x1 > node.x0 && node.y1 > node.y0)
@@ -261,6 +265,8 @@ export default function MarketDashboard() {
     return { up, down, flat };
   }, [leafNodes]);
 
+  const zoomResetKey = `${market}|${metric}|${reviewTime}|${selectedSectors.join(',')}`;
+
   const displayStats = {
     up: payload?.stats?.up ?? computedStats.up,
     down: payload?.stats?.down ?? computedStats.down,
@@ -282,6 +288,10 @@ export default function MarketDashboard() {
       x: Math.min(Math.max(12, rect.width - panelWidth - 12), Math.max(12, localX + 14)),
       y: Math.min(Math.max(12, rect.height - panelHeight - 12), Math.max(12, localY + 14)),
     });
+  }, []);
+
+  const hideTooltip = useCallback(() => {
+    setTooltip((value) => (value.visible ? { ...value, visible: false } : value));
   }, []);
 
   const openKline = useCallback((node) => {
@@ -310,7 +320,7 @@ export default function MarketDashboard() {
     svg.setAttribute('height', dimensions.height);
 
     const style = document.createElementNS('http://www.w3.org/2000/svg', 'style');
-    style.textContent = '.stock-node text{fill:#fff;font:700 13px sans-serif}.rate-label{font:600 12px sans-serif}.group-node text{fill:#d8e2ef;font:700 13px sans-serif}.group-node rect{fill:rgba(15,23,42,.22);stroke:rgba(226,232,240,.18)}';
+    style.textContent = '.stock-node text{fill:#fff;font:700 13px sans-serif}.rate-label{font:600 12px sans-serif}.group-node text{fill:#d8e2ef;font:700 13px sans-serif}.group-node rect{fill:rgba(15,23,42,.22);stroke:rgba(226,232,240,.18)}.group-boundary{fill:none;stroke:#111;stroke-width:1.4}.group-boundary.depth-1{stroke:#f4d61f;stroke-width:2.2}';
     svg.insertBefore(style, svg.firstChild);
 
     const url = URL.createObjectURL(new Blob([new XMLSerializer().serializeToString(svg)], { type: 'image/svg+xml;charset=utf-8' }));
@@ -464,7 +474,9 @@ export default function MarketDashboard() {
               groupNodes={groupNodes}
               leafNodes={leafNodes}
               onShowTooltip={showTooltip}
+              onHideTooltip={hideTooltip}
               onOpenKline={openKline}
+              resetZoomKey={zoomResetKey}
             />
 
             {tooltip.visible && tooltip.node && (
@@ -501,100 +513,179 @@ export default function MarketDashboard() {
   );
 }
 
-const TreemapSvg = memo(forwardRef(function TreemapSvg({ dimensions, groupNodes, leafNodes, onShowTooltip, onOpenKline }, ref) {
+const TreemapSvg = memo(forwardRef(function TreemapSvg({ dimensions, groupNodes, leafNodes, onShowTooltip, onHideTooltip, onOpenKline, resetZoomKey }, ref) {
+  const svgElementRef = useRef(null);
+  const zoomLayerRef = useRef(null);
+  const zoomBehaviorRef = useRef(null);
+
+  const setSvgRefs = useCallback(
+    (node) => {
+      svgElementRef.current = node;
+      if (typeof ref === 'function') {
+        ref(node);
+      } else if (ref) {
+        ref.current = node;
+      }
+    },
+    [ref],
+  );
+
+  useEffect(() => {
+    if (!svgElementRef.current || !zoomLayerRef.current) return undefined;
+
+    const svg = d3.select(svgElementRef.current);
+    const zoomLayer = d3.select(zoomLayerRef.current);
+    const zoomBehavior = d3
+      .zoom()
+      .scaleExtent([1, 8])
+      .extent([
+        [0, 0],
+        [dimensions.width, dimensions.height],
+      ])
+      .translateExtent([
+        [0, 0],
+        [dimensions.width, dimensions.height],
+      ])
+      .filter((event) => {
+        if (event.type === 'dblclick') return false;
+        if (event.type === 'mousedown') return event.button === 0 && !event.ctrlKey;
+        return !event.ctrlKey || event.type === 'wheel';
+      })
+      .on('start', () => {
+        svg.classed('is-zooming', true);
+        onHideTooltip();
+      })
+      .on('zoom', (event) => {
+        zoomLayer.attr('transform', event.transform.toString());
+        svg.classed('is-zoomed', event.transform.k > 1.01);
+      })
+      .on('end', () => {
+        svg.classed('is-zooming', false);
+      });
+
+    zoomBehaviorRef.current = zoomBehavior;
+    svg.call(zoomBehavior).on('dblclick.zoom', null);
+
+    return () => {
+      svg.on('.zoom', null);
+      zoomBehaviorRef.current = null;
+    };
+  }, [dimensions, onHideTooltip]);
+
+  useEffect(() => {
+    if (!svgElementRef.current || !zoomBehaviorRef.current) return;
+    d3.select(svgElementRef.current).call(zoomBehaviorRef.current.transform, d3.zoomIdentity);
+  }, [resetZoomKey]);
+
   return (
-    <svg ref={ref} className="treemap" viewBox={`0 0 ${dimensions.width} ${dimensions.height}`} role="img" aria-label="A 股热力图">
-      {groupNodes.map((node) => (
-        <g
-          key={node.id}
-          className="group-node"
-          tabIndex="0"
-          onMouseEnter={(event) => onShowTooltip(event, node)}
-          onFocus={(event) => onShowTooltip(event, node)}
-        >
-                <rect
-                  x={node.x0}
-                  y={node.y0}
-                  width={node.x1 - node.x0}
-                  height={node.y1 - node.y0}
-                  rx="0"
-                  fill="#050505"
-                  stroke="#141414"
-                  strokeOpacity={1}
-                />
-              </g>
-            ))}
-
-      {leafNodes.map((node) => {
-        const width = node.x1 - node.x0;
-        const height = node.y1 - node.y0;
-        const label = textPlan(node.data.name, width, height);
-
-        return (
+    <svg ref={setSvgRefs} className="treemap" viewBox={`0 0 ${dimensions.width} ${dimensions.height}`} role="img" aria-label="A 股热力图">
+      <g ref={zoomLayerRef} className="treemap-zoom-layer">
+        {groupNodes.map((node) => (
           <g
             key={node.id}
-            className="stock-node"
+            className="group-node"
             tabIndex="0"
             onMouseEnter={(event) => onShowTooltip(event, node)}
             onFocus={(event) => onShowTooltip(event, node)}
-            onDoubleClick={() => onOpenKline(node)}
-        >
-            <rect x={node.x0} y={node.y0} width={Math.max(0, width)} height={Math.max(0, height)} fill={node.data.color} />
-            {label.name && (
-              <text className={`name-label ${label.size}`} x={(node.x0 + node.x1) / 2} y={(node.y0 + node.y1) / 2 + label.nameY} textAnchor="middle">
-                {label.name}
-              </text>
-            )}
-            {label.showRate && (
-              <text className="rate-label" x={(node.x0 + node.x1) / 2} y={(node.y0 + node.y1) / 2 + label.rateY} textAnchor="middle">
-                {formatRate(node.data.rate)}
-              </text>
-            )}
-            {label.showPrice && (
-              <text className="price-label" x={(node.x0 + node.x1) / 2} y={(node.y0 + node.y1) / 2 + label.priceY} textAnchor="middle">
-                {formatPrice(node.data.price)}
-              </text>
-            )}
+          >
+            <rect
+              x={node.x0}
+              y={node.y0}
+              width={node.x1 - node.x0}
+              height={node.y1 - node.y0}
+              rx="0"
+              fill="#050505"
+              stroke="#141414"
+              strokeOpacity={1}
+            />
           </g>
-        );
-      })}
+        ))}
 
-      {groupNodes.map((node) => {
-        const width = node.x1 - node.x0;
-        const headerHeight = node.depth === 1 ? 18 : 15;
-        const y = node.y0 + (node.depth === 1 ? 14 : 12);
+        {leafNodes.map((node) => {
+          const width = node.x1 - node.x0;
+          const height = node.y1 - node.y0;
+          const label = textPlan(node.data.name, width, height);
 
-        return (
-          <g key={`header-${node.id}`} className={`group-header depth-${node.depth}`}>
-            <rect className="group-title-bar" x={node.x0} y={node.y0} width={width} height={headerHeight} fill={node.data.color} />
-            {width > 42 && (
-              <text className="group-name" x={node.x0 + 5} y={y}>
-                {shortName(node.data.name, width)}
-              </text>
-            )}
-            {width > 96 && (
-              <text className="group-rate" x={node.x1 - 8} y={y} textAnchor="end">
-                {formatRate(node.data.rate)}
-              </text>
-            )}
-          </g>
-        );
-      })}
+          return (
+            <g
+              key={node.id}
+              className="stock-node"
+              tabIndex="0"
+              onMouseEnter={(event) => onShowTooltip(event, node)}
+              onFocus={(event) => onShowTooltip(event, node)}
+              onDoubleClick={() => onOpenKline(node)}
+            >
+              <rect x={node.x0} y={node.y0} width={Math.max(0, width)} height={Math.max(0, height)} fill={node.data.color} />
+              {label.name && (
+                <text className={`name-label ${label.size}`} x={(node.x0 + node.x1) / 2} y={(node.y0 + node.y1) / 2 + label.nameY} textAnchor="middle">
+                  {label.name}
+                </text>
+              )}
+              {label.showRate && (
+                <text className="rate-label" x={(node.x0 + node.x1) / 2} y={(node.y0 + node.y1) / 2 + label.rateY} textAnchor="middle">
+                  {formatRate(node.data.rate)}
+                </text>
+              )}
+              {label.showPrice && (
+                <text className="price-label" x={(node.x0 + node.x1) / 2} y={(node.y0 + node.y1) / 2 + label.priceY} textAnchor="middle">
+                  {formatPrice(node.data.price)}
+                </text>
+              )}
+            </g>
+          );
+        })}
 
-      {groupNodes.map((node) => (
-        <rect
-          key={`hit-${node.id}`}
-          className="group-hit-node"
-          x={node.x0}
-          y={node.y0}
-          width={node.x1 - node.x0}
-          height={node.depth === 1 ? 22 : 18}
-          fill="transparent"
-          tabIndex="0"
-          onMouseEnter={(event) => onShowTooltip(event, node)}
-          onFocus={(event) => onShowTooltip(event, node)}
-        />
-      ))}
+        {groupNodes.map((node) => {
+          const width = node.x1 - node.x0;
+          const headerHeight = node.depth === 1 ? 18 : 15;
+          const y = node.y0 + (node.depth === 1 ? 14 : 12);
+
+          return (
+            <g key={`header-${node.id}`} className={`group-header depth-${node.depth}`}>
+              <rect className="group-title-bar" x={node.x0} y={node.y0} width={width} height={headerHeight} fill={node.data.color} />
+              {width > 42 && (
+                <text className="group-name" x={node.x0 + 5} y={y}>
+                  {shortName(node.data.name, width)}
+                </text>
+              )}
+              {width > 96 && (
+                <text className="group-rate" x={node.x1 - 8} y={y} textAnchor="end">
+                  {formatRate(node.data.rate)}
+                </text>
+              )}
+            </g>
+          );
+        })}
+
+        {[...groupNodes]
+          .sort((a, b) => b.depth - a.depth)
+          .map((node) => (
+            <rect
+              key={`boundary-${node.id}`}
+              className={`group-boundary depth-${node.depth}`}
+              x={node.x0}
+              y={node.y0}
+              width={node.x1 - node.x0}
+              height={node.y1 - node.y0}
+              fill="none"
+            />
+          ))}
+
+        {groupNodes.map((node) => (
+          <rect
+            key={`hit-${node.id}`}
+            className="group-hit-node"
+            x={node.x0}
+            y={node.y0}
+            width={node.x1 - node.x0}
+            height={node.depth === 1 ? 22 : 18}
+            fill="transparent"
+            tabIndex="0"
+            onMouseEnter={(event) => onShowTooltip(event, node)}
+            onFocus={(event) => onShowTooltip(event, node)}
+          />
+        ))}
+      </g>
     </svg>
   );
 }));
